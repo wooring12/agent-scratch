@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/server", "crates/cli", "crates/runner"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+# 개발용 빌드: 내 코드는 빨리 컴파일하고, 외부 라이브러리(토크나이저·PDF 등)는 최적화해서 실행 속도를 확보한다.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false

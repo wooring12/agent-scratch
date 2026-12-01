@@ -1,0 +1,30 @@
+# 빌드 산출물
+target/
+.cargo-home/
+bin/
+node_modules/
+dist/
+# 실행 데이터
+db/data/
+db/data.*/
+run/
+run-sbx/
+sandbox/work/
+ide/home/
+logs/
+*.log
+# 백업·비밀값
+backups/
+*.bak
+*.bak-*
+*.dump
+.env
+.env.*
+!.env.example
+*.cred
+*.key
+*.pem
+*.pass
+*.token
+__pycache__/
+.tmp/

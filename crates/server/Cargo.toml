@@ -1,0 +1,27 @@
+[package]
+name = "agent-scratch-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-stream = "0.3.6"
+axum = { version = "0.8.9", features = ["multipart", "macros"] }
+chrono = { version = "0.4.45", features = ["serde"] }
+dom_smoothie = "0.19.0"
+encoding_rs = "0.8.44"
+futures-util = "0.3.34"
+hex = "0.4.3"
+htmd = "0.5.6"
+pdf-extract = "0.12.1"
+regex = "1.13.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream", "charset", "gzip"] }
+schemars = "1.2.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.1"
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres", "json", "uuid", "chrono", "macros"] }
+tokenizers = { version = "0.23.2", default-features = false, features = ["onig"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "fs", "process", "signal", "time", "sync", "io-util"] }
+tokio-stream = "0.1.19"
+url = "2.5.8"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }

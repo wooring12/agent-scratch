@@ -1,0 +1,215 @@
+# Agent Scratch (<SERVICES_DIR>/agent-scratch). 서버·명령창·실행기는 Rust(crates/), 관제 화면은 React(web/).
+#   db → server → web  +  sandbox(에이전트의 명령 실행 공간)  +  ide·term(전용 웹 IDE·터미널)  +  searxng(웹 검색)
+# 모델은 A100에 있고 게이트웨이(127.0.0.1:4000)로만 부른다.
+# 데이터는 하드디스크 bind mount, 비밀값은 ~/.config/agent-scratch/ (암호화 SSD, 600).
+# 바깥 접속: 패스키 관문(web-hub edge) /agent-scratch/ → 4540, /agent-scratch-ide/ → 4545, /agent-scratch-term/ → 4546
+name: agent-scratch
+
+x-hardened: &hardened
+  restart: "no"
+  user: "1000:1000"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+# 전용 웹 IDE·터미널이 공통으로 쓰는 연결: 프로젝트 폴더만 보이고, 서버와는 소켓(run/api.sock)으로 통한다.
+x-workspace: &workspace
+  <<: *hardened
+  image: agent-scratch-ide:0.1
+  environment:
+    HOME: /home/coder
+    AGENT_SCRATCH_API_SOCKET: /run/as/api.sock
+    LANG: C.UTF-8
+    TERM: xterm-256color
+    TZ: Asia/Seoul
+  tmpfs:
+    - /tmp
+    - /work/agent-scratch/ide/home           # 자기 설정 폴더가 프로젝트 안에 또 보이지 않게
+    - /work/agent-scratch/.cargo-home        # 내려받은 라이브러리 보관소(큼)
+  volumes:
+    - .:/work/agent-scratch
+    - ./ide/home:/home/coder
+    - ./run:/run/as
+  networks: [ide]
+
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    profiles: [legacy]
+    container_name: agent-scratch-db
+    restart: unless-stopped
+    user: "1000:1000"
+    env_file: ${HOME}/.config/agent-scratch/db.env
+    environment:
+      PGDATA: /var/lib/postgresql/data/pgdata
+      TZ: Asia/Seoul
+    volumes:
+      - ${LEGACY_PGDATA_DIR:-../postgres/backups/legacy-pgdata-20261124/agent-scratch-db-data}:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "127.0.0.1:5436:5432"
+    shm_size: 256m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  # 서버(Rust). 개발 방식으로 돈다: crates/ 의 소스가 바뀌면 이 컨테이너 안에서 다시 빌드하고,
+  # 성공하면 새 실행 파일로 바꿔 띄운다(dev/watch.sh). 빌드 기록은 logs/build.log.
+  server:
+    <<: *hardened
+    build: ./dev
+    image: agent-scratch-dev:0.1
+    container_name: agent-scratch-server
+    mem_limit: 2g
+    network_mode: host          # 게이트웨이(127.0.0.1:4000)·공용 DB(127.0.0.1:5432)·웹 검색(127.0.0.1:4547)이 호스트 로컬 주소라서
+    tmpfs: [/tmp]
+    command: ["bash", "dev/watch.sh"]
+    env_file:
+      - ${HOME}/.config/agent-scratch/db.env
+      - ${HOME}/.config/agent-scratch/gateway.env
+      - ${HOME}/.config/agent-scratch/searxng.env
+    environment:
+      HOME: /tmp
+      DB_HOST: 127.0.0.1
+      DB_PORT: "5432"
+      API_SOCKET: /work/run/api.sock            # API는 포트가 아니라 소켓으로 연다(web·ide·term이 이 소켓으로 붙는다)
+      SANDBOX_SOCKET: /work/run-sbx/runner.sock
+      TOKENIZER_PATH: /work/assets/tokenizer.json
+      TZ: Asia/Seoul
+    volumes:
+      - .:/work
+      - ./.cargo-home:/cargo
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf --unix-socket /work/run/api.sock http://x/api/health > /dev/null"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 180s
+
+  web:
+    <<: *hardened
+    build: ./web
+    image: agent-scratch-web:0.1
+    container_name: agent-scratch-web
+    mem_limit: 128m
+    network_mode: host          # 127.0.0.1:4540 수신 → 정적 화면, /api/ → run/api.sock
+    tmpfs: [/tmp]
+    volumes:
+      - ./run:/run/as
+      - ./web/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${HOME}/.config/agent-scratch/web-auth.conf:/etc/nginx/auth-map.conf:ro
+    depends_on:
+      - server
+
+  # 에이전트의 run_command 툴이 명령을 돌리는 공간. 이 안에서는 에이전트가 무엇이든 할 수 있다(사용자 결정 2026-11-18):
+  #   - 프로젝트 소스(/src)를 고칠 수 있다. crates/ 를 고치면 server 컨테이너의 dev/watch.sh 가 다시 빌드해 적용한다.
+  #   - sudo(컨테이너 안의 root), 패키지 설치, Rust 빌드가 된다. 그래서 다른 서비스와 달리 hardened 설정을 쓰지 않는다.
+  #   - 설치한 패키지는 컨테이너를 새로 만들면 사라진다. 남길 것은 /work(하드디스크)에 둔다.
+  # 닿지 않는 것: 비밀값·Docker·DB·게이트웨이. 인터넷은 허용(사용자 결정).
+  # 고칠 수 없게 둔 것(읽기 전용): 이 공간을 정의하는 compose.yaml·dev/, 배포된 실행 파일 bin/, 되돌릴 기준인 .git
+  sandbox:
+    restart: "no"
+    user: "1000:1000"
+    cap_drop: [NET_RAW, MKNOD]
+    build: ./sandbox
+    image: agent-scratch-sandbox:0.2
+    container_name: agent-scratch-sandbox
+    # /src = 프로젝트 폴더 전체. 가리는 것: DB 원본, 소켓 폴더, 백업, IDE 개인 설정, 서버 쪽 빌드 산출물 — 빈 것으로 덮는다.
+    tmpfs:
+      - /tmp
+      - /src/run
+      - /src/run-sbx
+      - /src/backups
+      - /src/ide/home
+      - /src/target
+      - /src/.cargo-home
+    mem_limit: 5g
+    cpus: 3
+    pids_limit: 512
+    volumes:
+      - ./sandbox/work:/work
+      - ./run-sbx:/run/sbx
+      - ./bin:/opt/as-bin:ro      # 실행기 실행 파일(서버 컨테이너가 빌드해 넣는다)
+      - .:/src
+      - ./compose.yaml:/src/compose.yaml:ro
+      - ./dev:/src/dev:ro
+      - ./bin:/src/bin:ro
+      - ./.git:/src/.git:ro
+    networks: [sbx]
+    depends_on:
+      server: {condition: service_healthy}
+
+  # 웹 검색(SearXNG). 내부 search 네트워크 전용. 호스트 127.0.0.1:4547은 아래 인증·속도제한 프록시만 노출.
+  searxng:
+    image: searxng/searxng:latest
+    container_name: agent-scratch-searxng
+    restart: "no"
+    mem_limit: 512m
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - ${HOME}/.config/agent-scratch/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    networks: [search]
+
+  searxng-proxy:
+    <<: *hardened
+    image: nginx:1.27-alpine
+    container_name: agent-scratch-searxng-proxy
+    mem_limit: 64m
+    tmpfs: [/tmp]
+    volumes:
+      - ./searxng-proxy.conf:/etc/nginx/nginx.conf:ro
+      - ${HOME}/.config/agent-scratch/searxng.htpasswd:/etc/nginx/searxng.htpasswd:ro
+    ports:
+      - "127.0.0.1:4547:8080"
+    depends_on:
+      - searxng
+    networks: [search]
+
+  # 전용 웹 IDE(code-server). 내부 ide 네트워크 전용(앞단 ide-term-proxy가 127.0.0.1:4545 보호).
+  ide:
+    <<: *workspace
+    build: ./ide
+    container_name: agent-scratch-ide
+    env_file:
+      - ${HOME}/.config/agent-scratch/ide.env
+    command: ["--bind-addr", "0.0.0.0:8080", "--auth", "password", "--disable-telemetry", "--disable-update-check", "/work/agent-scratch"]
+    mem_limit: 3g
+    pids_limit: 512
+
+  # 전용 웹 터미널(ttyd). 내부 ide 네트워크 전용(앞단 ide-term-proxy가 127.0.0.1:4546 WS 포함 선제 인증).
+  term:
+    <<: *workspace
+    container_name: agent-scratch-term
+    env_file:
+      - ${HOME}/.config/agent-scratch/term.env
+    entrypoint: ["/usr/bin/dumb-init", "--", "/bin/sh", "-c"]
+    # -W 입력 허용, -b 관문 뒤 하위 경로, -c 기본 인증, -t 화면 설정
+    command: ["exec ttyd -p 7681 -W -b /agent-scratch-term -w /work/agent-scratch -c \"$$TTYD_CREDENTIAL\" -t fontSize=15 -t 'titleFixed=Agent Scratch 터미널' -t disableLeaveAlert=true -t scrollback=10000 bash"]
+    mem_limit: 1g
+    pids_limit: 256
+
+  ide-term-proxy:
+    <<: *hardened
+    image: nginx:1.27-alpine
+    container_name: agent-scratch-ide-term-proxy
+    mem_limit: 64m
+    tmpfs: [/tmp]
+    volumes:
+      - ./ide-term-proxy.conf:/etc/nginx/nginx.conf:ro
+      - ${HOME}/.config/agent-scratch/term.htpasswd:/etc/nginx/term.htpasswd:ro
+    ports:
+      - "127.0.0.1:4545:8080"
+      - "127.0.0.1:4546:7681"
+    depends_on:
+      - ide
+      - term
+    networks: [ide]
+
+networks:
+  sbx: {}
+  ide: {}
+  search: {}
