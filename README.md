@@ -2,7 +2,7 @@
 
 # agent-scratch
 
-**프레임워크 없이 Rust로 밑바닥부터 구현한 AI 에이전트 루프 · 하이브리드 RAG · 격리 샌드박스 실행 플랫폼**
+**외부 프레임워크 없이 Rust로 직접 구현한 AI 에이전트 루프 · 하이브리드 RAG · 격리 샌드박스 실행 플랫폼**
 
 [![Rust](https://img.shields.io/badge/Rust-2021%20Edition-000000?logo=rust&logoColor=white)](https://www.rust-lang.org/)
 [![Axum](https://img.shields.io/badge/Server-Axum%200.8%20%2B%20Tokio-2f363d?logo=rust&logoColor=white)](https://github.com/tokio-rs/axum)
@@ -34,10 +34,10 @@
 ## Demo
 
 <div align="center">
-  <img src="./docs/demo.gif" alt="agent-scratch demo" width="100%"/>
+  <img src="./docs/demo.gif" alt="agent-scratch web console demo" width="100%"/>
 </div>
 
-`agent-scratch`는 LangChain 같은 추상화 프레임워크 없이 **OpenAI 호환 HTTP 호출(`gateway.rs`), 스키마 기반 툴 레지스트리(`tools.rs`), 벡터+트라이그램 하이브리드 RAG(`search.rs`), 전 단계 실행 추적(`trace.rs` → SSE), 격리 샌드박스 실행기(`runner`)**를 3개 Rust 크레이트와 React 관제 콘솔로 직접 구현한 워크스페이스입니다.
+`agent-scratch`는 LangChain 같은 추상화 프레임워크에 의존하지 않고 **에이전트 실행 루프, 타입 안전 도구 레지스트리, 벡터+키워드 하이브리드 RAG, 전 단계 실행 추적(SSE), 격리 샌드박스 실행기**를 Rust 서버·CLI와 React 관제 콘솔로 처음부터 직접 구축한 플랫폼입니다. 질문 한 건이 모델 호출, 문서 검색, 셸 명령 실행을 거쳐 최종 응답에 도달하는 전 과정을 투명하게 관찰하고 검증할 수 있습니다.
 
 ---
 
@@ -66,7 +66,7 @@
   <img src="./docs/architecture.svg" alt="agent-scratch architecture" width="100%"/>
 </div>
 
-> **Unix Domain Socket 우선 설계**: `agent-scratch-server`는 외부 TCP 포트를 직접 열지 않고 `run/api.sock`으로만 API를 제공합니다. React 웹 콘솔(`web`), Ratatui 명령창(`cli`), 웹 IDE(`code-server`)·터미널(`ttyd`)이 모두 같은 API와 실시간 SSE 스트림을 공유합니다.
+> **Unix Domain Socket 우선 설계**: `agent-scratch-server`는 외부 TCP 포트를 열지 않고 로컬 소켓(`run/api.sock`)으로만 API를 제공합니다. React 관제 콘솔(`web`), Ratatui 터미널(`cli`), 웹 IDE(`code-server`)·터미널(`ttyd`)이 모두 같은 API와 실시간 SSE 스트림을 공유합니다.
 
 ---
 
@@ -74,19 +74,19 @@
 
 | 영역 | 구현 방식 (`agent-scratch`) |
 | :--- | :--- |
-| **프레임워크 없는 에이전트 루프** | `crates/server/src/agent.rs`가 OpenAI 호환 `/chat/completions`를 직접 호출하고, `tool_calls` 실행·`max_steps` 제한·`tokio::sync::Notify` 즉시 취소를 제어 |
-| **타입 안전 6-툴 레지스트리** | `tools.rs`에서 입력 Rust 구조체로부터 `schemars` JSON Schema 자동 생성 및 `serde`+`check()` 검증 수행 (`search_docs`, `read_document`, `list_documents`, `run_command`, `web_search`, `fetch_document`) |
-| **하이브리드 RAG + RRF + 재순위** | `pgvector` HNSW 코사인 검색 + `pg_trgm` GIN 키워드 검색 결과를 RRF(`rrf_k`)로 융합한 뒤 게이트웨이 `/rerank` 모델로 재정렬하고 후보별 순위·점수를 `trace.retrieval_hit`에 기록 |
-| **구조 인식 문서 적재 파이프라인** | Markdown, 일반 텍스트, PDF(`pdf-extract`), 웹 문서(`dom_smoothie` + `htmd`)를 문단/제목 경로 단위로 파싱하고 HuggingFace `tokenizers` 기준으로 청킹·임베딩 |
-| **토큰 예산 기반 세션 이어가기** | `session.rs`가 이전 완료 실행을 이어 붙일 때 예산(`history_max_tokens`)을 넘기면 오래된 `tool` 결과부터 축약하고, 필요 시 가장 오래된 턴을 제외 |
-| **전 단계 DB 추적 & SSE 스트리밍** | 모든 `llm_request`, `llm_response`, `tool_call`, `tool_result`, `retrieval` 이벤트를 `trace.event`에 저장하고 PostgreSQL `NOTIFY` → `Hub`로 CLI/웹에 실시간 전달 |
-| **격리 샌드박스 & 자기 수정 핫스왑** | `sandbox` 컨테이너의 `agent-scratch-runner`가 `env_clear()`·`process_group(0)`·`SIGKILL` 타임아웃으로 셸 명령 실행; `/src/crates` 수정 시 `dev/watch.sh`가 `busy == 0` 대기 후 바이너리 안전 교체·실패 시 자동 롤백 |
+| **프레임워크 없는 에이전트 루프** | OpenAI 호환 `/chat/completions` API를 직접 호출해 도구 실행 루프, 최대 스텝 제한(`max_steps`), 진행 중 즉시 취소(`Notify`)까지 제어합니다. |
+| **타입 안전 6종 도구 레지스트리** | Rust 구조체에서 JSON Schema(`schemars`)를 자동 생성하고 입력값을 사전 검증합니다 (`search_docs`, `read_document`, `list_documents`, `run_command`, `web_search`, `fetch_document`). |
+| **하이브리드 RAG + RRF + 재순위** | `pgvector` HNSW 벡터 검색과 `pg_trgm` 키워드 검색 결과를 RRF로 융합한 뒤 `/rerank` 모델로 재정렬합니다. 최종 탈락 후보까지 단계별 순위·점수를 저장해 검색 품질을 분석할 수 있습니다. |
+| **구조 인식 문서 적재 파이프라인** | Markdown, 텍스트, PDF(`pdf-extract`), 웹 페이지(`dom_smoothie` + `htmd`)를 제목 계층과 문단 경계 단위로 파싱하고 HuggingFace 토크나이저 기준으로 청킹·임베딩합니다. |
+| **토큰 예산 기반 세션 이어가기** | 이전 대화를 이어갈 때 토큰 예산(`history_max_tokens`)을 넘으면 오래된 도구 실행 결과부터 단계적으로 축약해 문맥 한도를 안정적으로 유지합니다. |
+| **전 단계 실행 추적 & 실시간 스트리밍** | 모든 모델 요청·응답·도구 호출·검색 이벤트를 DB에 기록하고 PostgreSQL `NOTIFY` 기반 SSE로 웹 콘솔과 CLI에 실시간 전송합니다. |
+| **격리 샌드박스 & 안전한 무중단 교체** | 별도 `sandbox` 컨테이너의 `agent-scratch-runner`가 환경변수 초기화·프로세스 그룹 격리·타임아웃 종료로 셸 명령을 실행합니다. 코드 수정 시 진행 중인 실행이 끝날 때까지 대기한 뒤 바이너리를 교체하고, 실패하면 자동 롤백합니다. |
 
 ---
 
 ## Download & Installation
 
-현재 GitHub Release 바이너리는 별도로 배포되지 않으며, 소스 빌드 또는 `compose.yaml` 컨테이너 스택으로 구동합니다.
+별도 공개 릴리스 바이너리는 배포하지 않으며, 소스 빌드 또는 `compose.yaml` 컨테이너 스택으로 구동합니다.
 
 ### 1. 저장소 클론 및 환경 파일 준비
 
@@ -95,10 +95,10 @@ git clone https://github.com/wooring12/agent-scratch.git
 cd agent-scratch
 ```
 
-`compose.yaml`은 호스트의 `${HOME}/.config/agent-scratch/` 경로에서 다음 설정 파일을 마운트합니다(저장소에 시크릿을 커밋하지 않음).
+`compose.yaml`은 호스트의 `${HOME}/.config/agent-scratch/` 경로에서 아래 설정 파일을 마운트합니다(비밀값은 저장소에 포함하지 않음).
 
 - `db.env`: `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`
-- `gateway.env`: `GATEWAY_BASE_URL` (예: OpenAI 호환 게이트웨이 `/v1`), `GATEWAY_API_KEY`, `AGENT_MODELS`
+- `gateway.env`: `GATEWAY_BASE_URL` (OpenAI 호환 게이트웨이 `/v1`), `GATEWAY_API_KEY`, `AGENT_MODELS`
 - `searxng.env`, `searxng/settings.yml`, `searxng.htpasswd`: 웹 검색 프록시 설정
 - `web-auth.conf`, `ide.env`, `term.env`, `term.htpasswd`: 웹 콘솔·IDE·터미널 인증 설정
 
@@ -118,7 +118,7 @@ cd web && npm install && npm run build && cd ..
 # 서비스 기동 (server가 dev/watch.sh로 crates/를 감시·빌드 후 ./bin/에 배포)
 docker compose up -d
 
-# PostgreSQL 스키마 마이그레이션 적용 (001 ~ 009)
+# PostgreSQL 스키마 마이그레이션 적용
 ./scripts/migrate.sh
 ```
 
@@ -149,7 +149,7 @@ AGENT_SCRATCH_API_SOCKET=./run/api.sock ./bin/agent-scratch "등록된 문서 �
 | :--- | :--- |
 | `/help` | 명령 목록 및 조작 안내 |
 | `/model [이름]` | 사용 가능한 모델 확인·변경 |
-| `/tools` | 서버가 모델에 전달하는 툴 JSON Schema 확인 |
+| `/tools` | 서버가 모델에 전달하는 도구 JSON Schema 확인 |
 | `/docs` | 등록된 문서 목록 조회 |
 | `/add <주소>` | 웹 URL 본문 추출 및 RAG 저장소 등록 |
 | `/search <검색어>` | 벡터+키워드 RRF+재순위 검색 단계 단독 실행 |
@@ -191,7 +191,7 @@ agent-scratch/
 │       └── src/main.rs
 ├── db/
 │   ├── init/001_extensions.sql    # vector, pg_trgm 확장 활성화
-│   └── migrations/                # 001_init.sql ~ 009_agent_profile_v7_self_edit.sql
+│   └── migrations/                # PostgreSQL 스키마 및 프로필 마이그레이션 SQL
 ├── web/                           # React 19 + TypeScript 7 + Vite 8 관제 콘솔
 │   ├── nginx.conf                 # 127.0.0.1:4540 → /api/ run/api.sock 프록시
 │   └── src/pages/                 # RunsPage, DocumentsPage, SearchPage, SettingsPage
@@ -212,8 +212,8 @@ agent-scratch/
 | **Axum & Tokio** | 비동기 Rust 런타임 및 Unix 소켓 HTTP/SSE API 서버 — [tokio-rs/axum](https://github.com/tokio-rs/axum) |
 | **SQLx** | 컴파일 타임 친화적 비동기 PostgreSQL 드라이버 — [launchbadge/sqlx](https://github.com/launchbadge/sqlx) |
 | **pgvector** | PostgreSQL HNSW 벡터 유사도 인덱스 및 검색 — [pgvector/pgvector](https://github.com/pgvector/pgvector) |
-| **Ratatui & Crossterm** | 터미널 에이전트 콘솔 TUI 및 이벤트 루프 — [ratatui/ratatui](https://github.com/ratatui/ratatui) |
-| **schemars** | Rust 구조체 기반 툴 입력 JSON Schema 자동 생성 — [GREsau/schemars](https://github.com/GREsau/schemars) |
+| **Ratatui & Crossterm** | 터미널 에이전트 콘솔 TUI 및 이벤트 루프 — [ratatui/ratatui](https://ratatui.rs/) |
+| **schemars** | Rust 구조체 기반 도구 입력 JSON Schema 자동 생성 — [GREsau/schemars](https://github.com/GREsau/schemars) |
 | **HuggingFace Tokenizers** | 정확한 청크 길이 계산 및 세션 대화 토큰 예산 산정 — [huggingface/tokenizers](https://github.com/huggingface/tokenizers) |
 | **dom_smoothie & htmd** | 웹 페이지 본문 추출(Readability) 및 Markdown 변환 — [niklak/dom_smoothie](https://github.com/niklak/dom_smoothie) · [letientai299/htmd](https://github.com/letientai299/htmd) |
 | **pdf-extract** | PDF 문서 텍스트 추출 — [jrmuizel/pdf-extract](https://github.com/jrmuizel/pdf-extract) |
